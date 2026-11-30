@@ -3,7 +3,7 @@
 import { useEffect, useState, useRef, useCallback, type ReactNode } from "react";
 import * as XLSX from "xlsx";
 import {
-  ResponsiveContainer, AreaChart, Area, BarChart, Bar, PieChart, Pie, LineChart, Line,
+  ResponsiveContainer, AreaChart, Area, BarChart, Bar, PieChart, Pie, LineChart, Line, LabelList,
   XAxis, YAxis, Tooltip, CartesianGrid, Cell, Legend,
 } from "recharts";
 
@@ -420,7 +420,7 @@ export default function Dashboard({ lockTab }: { lockTab?: string } = {}) {
                       </p>
                     )}
                     <ResponsiveContainer width="100%" height={280}>
-                      <BarChart data={filasMes.map((f) => ({ mes: nombreMes(f.ym), val: f.val, ym: f.ym }))}>
+                      <BarChart data={filasMes.map((f) => ({ mes: nombreMes(f.ym), val: f.val, ym: f.ym }))} margin={{ top: 24, right: 8, left: 0, bottom: 0 }}>
                         <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" vertical={false} />
                         <XAxis dataKey="mes" tick={{ fontSize: 11, fill: "#94a3b8" }} axisLine={false} tickLine={false} />
                         <YAxis tick={{ fontSize: 11, fill: "#94a3b8" }} axisLine={false} tickLine={false}
@@ -428,6 +428,8 @@ export default function Dashboard({ lockTab }: { lockTab?: string } = {}) {
                         <Tooltip formatter={(v) => [clp(v), mesMetric === "neto" ? "Venta neta" : "Ventas"]} />
                         <Bar dataKey="val" radius={[4, 4, 0, 0]}>
                           {filasMes.map((f) => <Cell key={f.ym} fill={parcial(f.ym) ? "#a5b4fc" : C.indigo} />)}
+                          <LabelList dataKey="val" position="top" fill="#334155" fontSize={12} fontWeight={600}
+                            formatter={(v: unknown) => { const n = Number(v) || 0; return n >= 1_000_000 ? `$${(n / 1_000_000).toFixed(1).replace(".", ",")}M` : clp(n); }} />
                         </Bar>
                       </BarChart>
                     </ResponsiveContainer>
