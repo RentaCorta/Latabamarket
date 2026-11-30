@@ -3,7 +3,7 @@
 import { useEffect, useState, useRef, useCallback, type ReactNode } from "react";
 import * as XLSX from "xlsx";
 import {
-  ResponsiveContainer, AreaChart, Area, BarChart, Bar, PieChart, Pie,
+  ResponsiveContainer, AreaChart, Area, BarChart, Bar, PieChart, Pie, LineChart, Line,
   XAxis, YAxis, Tooltip, CartesianGrid, Cell, Legend,
 } from "recharts";
 
@@ -93,6 +93,8 @@ export default function Dashboard({ lockTab }: { lockTab?: string } = {}) {
   const [coffeeMetric, setCoffeeMetric] = useState<"units" | "revenue">("units");
   const [serviceMetric, setServiceMetric] = useState<"units" | "revenue">("units");
   const [dowMetric, setDowMetric] = useState<"total" | "neto">("total");
+  const [dailyView, setDailyView] = useState<"dia" | "meses">("dia");      // Ventas por día: normal o comparar meses
+  const [cmpMode, setCmpMode] = useState<"diario" | "acumulado">("acumulado");
   const [prodSearch, setProdSearch] = useState("");
   const [catSearch, setCatSearch] = useState("");
   const [prodSearchInput, setProdSearchInput] = useState("");
@@ -375,7 +377,120 @@ export default function Dashboard({ lockTab }: { lockTab?: string } = {}) {
               <Kpi title="Transacciones" value={num(kpis.summary.transactions)} delta={delta(kpis.summary.transactions, kpis.prev_summary?.transactions)} />
             </div>
 
-            <Card className="mt-4" title="Ventas por día">
+            <Card className="mt-4" title="Ventas por día"
+              action={
+                <div className="flex flex-wrap items-center gap-2">
+                  {dailyView === "meses" && (
+                    <Toggle value={cmpMode} onChange={(v) => setCmpMode(v as "diario" | "acumulado")} options={[["acumulado", "Acumulado"], ["diario", "Diario"]]} />
+                  )}
+                  <Toggle value={dailyView} onChange={(v) => setDailyView(v as "dia" | "meses")} options={[["dia", "Por día"], ["meses", "Comparar meses"]]} />
+                </div>
+              }>
+              {dailyView === "meses" ? (() => {
+                // Agrupa las ventas diarias (con IVA) por mes y por día del mes
+                const porMes: Record<string, Record<number, number>> = {};
+                for (const d of kpis.daily) {
+                  const ym = d.day.slice(0, 7);
+                  const dia = Number(d.day.slice(8, 10));
+                  (porMes[ym] ??= {})[dia] = (porMes[ym]?.[dia] ?? 0) + Number(d.total);
+                }
+                const meses = Object.keys(porMes).sort();
+                if (meses.length === 0) return <p className="py-6 text-center text-sm text-slate-400">Sin ventas en el período.</p>;
+
+                const diasDelMes = (ym: string) => { const [y, m] = ym.split("-").map(Number); return new Date(y, m, 0).getDate(); };
+                const ultimoDia = (ym: string) => Math.max(...Object.keys(porMes[ym]).map(Number));
+                const PAL = ["#4f46e5", "#f59e0b", "#10b981", "#f43f5e", "#0ea5e9", "#a855f7", "#94a3b8"];
+                // El mes más reciente siempre en índigo; los anteriores con el resto de la paleta
+                const color = (ym: string) => PAL[(meses.length - 1 - meses.indexOf(ym)) % PAL.length];
+
+                // Filas día 1..31 con una columna por mes
+                const data = Array.from({ length: 31 }, (_, i) => {
+                  const dia = i + 1;
+                  const row: Record<string, number | null> = { dia };
+                  for (const ym of meses) {
+                    const tope = ym === meses[meses.length - 1] ? ultimoDia(ym) : diasDelMes(ym);
+                    if (dia > tope) { row[ym] = null; continue; }
+                    if (cmpMode === "diario") {
+                      row[ym] = porMes[ym][dia] ?? 0;
+                    } else {
+                      let acc = 0;
+                      for (let k = 1; k <= dia; k++) acc += porMes[ym][k] ?? 0;
+                      row[ym] = acc;
+                    }
+                  }
+                  return row;
+                });
+
+                // Comparación al mismo día: corte = último día con ventas del mes más reciente
+                const actual = meses[meses.length - 1];
+                const corte = ultimoDia(actual);
+                const hasta = (ym: string, d: number) => { let a = 0; for (let k = 1; k <= d; k++) a += porMes[ym][k] ?? 0; return a; };
+                const totalMes = (ym: string) => Object.values(porMes[ym]).reduce((a, b) => a + b, 0);
+                const baseActual = hasta(actual, corte);
+
+                return (
+                  <>
+                    {meses.length < 2 && (
+                      <p className="mb-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-700">
+                        El rango de arriba tiene un solo mes. Para comparar, elige otro rango o{" "}
+                        <button onClick={() => applyPreset("3meses")} className="font-semibold underline">ver los últimos 3 meses</button>.
+                      </p>
+                    )}
+                    <ResponsiveContainer width="100%" height={280}>
+                      <LineChart data={data}>
+                        <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" vertical={false} />
+                        <XAxis dataKey="dia" tick={{ fontSize: 11, fill: "#94a3b8" }} axisLine={false} tickLine={false} />
+                        <YAxis tick={{ fontSize: 11, fill: "#94a3b8" }} axisLine={false} tickLine={false}
+                          tickFormatter={(v) => v >= 1_000_000 ? `$${(v / 1_000_000).toFixed(1)}M` : `$${Math.round(v / 1000)}K`} />
+                        <Tooltip formatter={(v, n) => [clp(v), nombreMes(String(n))]} labelFormatter={(l) => `Día ${l}`} />
+                        <Legend formatter={(v) => <span className="capitalize">{nombreMes(String(v))}</span>} />
+                        {meses.map((ym) => (
+                          <Line key={ym} type="monotone" dataKey={ym} stroke={color(ym)} dot={false} connectNulls={false}
+                            strokeWidth={ym === actual ? 3 : 2} strokeOpacity={ym === actual ? 1 : 0.85} />
+                        ))}
+                      </LineChart>
+                    </ResponsiveContainer>
+
+                    <div className="mt-3 overflow-x-auto">
+                      <table className="w-full text-sm">
+                        <thead>
+                          <tr className="text-left text-slate-500">
+                            <th className="pb-2 pr-4 font-medium">Mes</th>
+                            <th className="pb-2 px-3 text-right font-medium">Total mes</th>
+                            <th className="pb-2 px-3 text-right font-medium">Al día {corte}</th>
+                            <th className="pb-2 pl-3 text-right font-medium capitalize">{nombreMes(actual)} vs ese mes</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {[...meses].reverse().map((ym) => {
+                            const alDia = hasta(ym, corte);
+                            const varPct = ym !== actual && alDia > 0 ? ((baseActual - alDia) / alDia) * 100 : null;
+                            return (
+                              <tr key={ym} className="border-t border-slate-100">
+                                <td className="py-2 pr-4 whitespace-nowrap">
+                                  <span className="mr-2 inline-block h-2.5 w-2.5 rounded-full align-middle" style={{ background: color(ym) }} />
+                                  <span className="capitalize">{nombreMes(ym)}</span>
+                                  {ym === actual && <span className="ml-1.5 text-xs text-slate-400">(hasta día {corte})</span>}
+                                </td>
+                                <td className="py-2 px-3 text-right tabular-nums whitespace-nowrap">{clp(totalMes(ym))}</td>
+                                <td className="py-2 px-3 text-right tabular-nums whitespace-nowrap font-semibold">{clp(alDia)}</td>
+                                <td className="py-2 pl-3 text-right tabular-nums whitespace-nowrap">
+                                  {varPct === null ? <span className="text-slate-300">—</span> : (
+                                    <span className={`rounded-full px-1.5 py-0.5 text-xs font-medium ${varPct >= 0 ? "bg-emerald-50 text-emerald-700" : "bg-rose-50 text-rose-700"}`}>
+                                      {varPct >= 0 ? "▲" : "▼"} {Math.abs(varPct).toFixed(1)}%
+                                    </span>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                      <p className="mt-2 text-xs text-slate-400">Ventas con IVA. "Al día {corte}" suma del día 1 al {corte} de cada mes, para comparar meses en igualdad de días.</p>
+                    </div>
+                  </>
+                );
+              })() : (
               <ResponsiveContainer width="100%" height={260}>
                 <AreaChart data={kpis.daily.map((d) => ({ label: d.day.slice(5), total: Number(d.total), neto: Number(d.neto) }))}>
                   <defs>
@@ -395,6 +510,7 @@ export default function Dashboard({ lockTab }: { lockTab?: string } = {}) {
                   <Area type="monotone" dataKey="neto" name="Venta neta" stroke={C.emerald} strokeWidth={2} fill="url(#g1b)" />
                 </AreaChart>
               </ResponsiveContainer>
+              )}
             </Card>
 
             <div className="mt-4 grid gap-4 lg:grid-cols-2">
