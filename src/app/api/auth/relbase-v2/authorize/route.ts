@@ -12,6 +12,7 @@ const SCOPES = [
   "inventory:write",
   "warehouses:read",
   "documents:read",
+  "users:read", // vendedores y categorías (migración v2)
 ].join(" ");
 
 // Inicia el flujo OAuth v2. Genera un state aleatorio, lo guarda en
