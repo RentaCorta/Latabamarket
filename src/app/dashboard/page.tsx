@@ -988,15 +988,23 @@ export default function Dashboard({ lockTab }: { lockTab?: string } = {}) {
           const margenUtilidad = ventaTotal > 0 ? (utilidad / ventaTotal) * 100 : null;
 
           // ── Evolución mes a mes: agrupa gastos del detalle por mes (YYYY-MM) ──
-          const gastosPorMes: Record<string, { personal: number; f29: number; mkt: number }> = {};
+          type GM = { sueldos: number; honorarios: number; f29: number; mkt: number };
+          const vacio = (): GM => ({ sueldos: 0, honorarios: 0, f29: 0, mkt: 0 });
+          const tipoDe = (t: string) => {
+            const n = (t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().toLowerCase();
+            if (n.startsWith("sueldo")) return "sueldos";
+            if (n.startsWith("honorario")) return "honorarios";
+            if (n.startsWith("impuesto") || n === "f29") return "f29";
+            if (n.startsWith("marketing") || n.startsWith("publicidad")) return "mkt";
+            return null;
+          };
+          const gastosPorMes: Record<string, GM> = {};
           for (const g of gastos?.detalle ?? []) {
             const ym = (g.fecha || "").slice(0, 7);
-            if (!ym) continue;
-            if (!gastosPorMes[ym]) gastosPorMes[ym] = { personal: 0, f29: 0, mkt: 0 };
-            const monto = Number(g.monto_bruto) || 0;
-            if (g.tipo === "honorario" || g.tipo === "sueldo") gastosPorMes[ym].personal += monto;
-            else if (g.tipo === "impuesto") gastosPorMes[ym].f29 += monto;
-            else if (g.tipo === "marketing" || g.tipo === "publicidad") gastosPorMes[ym].mkt += monto;
+            if (!/^\d{4}-\d{2}$/.test(ym)) continue;
+            const k = tipoDe(g.tipo);
+            if (!k) continue;
+            (gastosPorMes[ym] ??= vacio())[k] += Number(g.monto_bruto) || 0;
           }
           // Une los meses que vienen de ventas/compras con los meses que tienen gastos
           const mesesSet = new Set<string>([...monthly.map((m) => m.mes), ...Object.keys(gastosPorMes)]);
@@ -1005,26 +1013,27 @@ export default function Dashboard({ lockTab }: { lockTab?: string } = {}) {
             const mv = monthly.find((m) => m.mes === ym);
             const ventas = Number(mv?.ventas) || 0;
             const compras = Number(mv?.compras_total) || 0;
-            const gp = gastosPorMes[ym] ?? { personal: 0, f29: 0, mkt: 0 };
-            const util = ventas - compras - gp.personal - gp.f29 - gp.mkt;
+            const gp = gastosPorMes[ym] ?? vacio();
+            const util = ventas - compras - gp.sueldos - gp.honorarios - gp.f29 - gp.mkt;
             const margen = ventas > 0 ? (util / ventas) * 100 : null;
-            return { ym, ventas, compras, personal: gp.personal, f29: gp.f29, mkt: gp.mkt, util, margen };
+            return { ym, ventas, compras, sueldos: gp.sueldos, honorarios: gp.honorarios, f29: gp.f29, mkt: gp.mkt, util, margen };
           });
           const totEvo = evolucion.reduce((a, r) => ({
             ventas: a.ventas + r.ventas, compras: a.compras + r.compras,
-            personal: a.personal + r.personal, f29: a.f29 + r.f29, mkt: a.mkt + r.mkt, util: a.util + r.util,
-          }), { ventas: 0, compras: 0, personal: 0, f29: 0, mkt: 0, util: 0 });
+            sueldos: a.sueldos + r.sueldos, honorarios: a.honorarios + r.honorarios,
+            f29: a.f29 + r.f29, mkt: a.mkt + r.mkt, util: a.util + r.util,
+          }), { ventas: 0, compras: 0, sueldos: 0, honorarios: 0, f29: 0, mkt: 0, util: 0 });
           const margenTot = totEvo.ventas > 0 ? (totEvo.util / totEvo.ventas) * 100 : null;
 
           const exportEvolucionExcel = () => {
             const rows = evolucion.map((r) => ({
               Mes: nombreMes(r.ym), Ventas: r.ventas, Compras: r.compras,
-              Personal: r.personal, F29: r.f29, Marketing: r.mkt, Utilidad: r.util,
+              Sueldos: r.sueldos, Honorarios: r.honorarios, F29: r.f29, Marketing: r.mkt, Utilidad: r.util,
               "Margen %": r.margen !== null ? Math.round(r.margen * 10) / 10 : "",
             }));
             rows.push({
               Mes: "Total", Ventas: totEvo.ventas, Compras: totEvo.compras,
-              Personal: totEvo.personal, F29: totEvo.f29, Marketing: totEvo.mkt, Utilidad: totEvo.util,
+              Sueldos: totEvo.sueldos, Honorarios: totEvo.honorarios, F29: totEvo.f29, Marketing: totEvo.mkt, Utilidad: totEvo.util,
               "Margen %": margenTot !== null ? Math.round(margenTot * 10) / 10 : "",
             });
             exportToExcel(rows, "Evolucion mensual", `evolucion-mensual-${range.from}-a-${range.to}`);
@@ -1067,7 +1076,8 @@ export default function Dashboard({ lockTab }: { lockTab?: string } = {}) {
                     <div className="text-xs text-slate-500 sm:text-right">
                       <p>Venta total <span className="font-semibold text-slate-700">{clp(ventaTotal)}</span></p>
                       <p>− Compras (con IVA) <span className="font-semibold text-slate-700">{clp(comprasTotal)}</span></p>
-                      <p>− Personal <span className="font-semibold text-slate-700">{clp(personal)}</span></p>
+                      <p>− Sueldos <span className="font-semibold text-slate-700">{clp(gastos?.sueldos.total_bruto)}</span></p>
+                      <p>− Honorarios <span className="font-semibold text-slate-700">{clp(gastos?.honorarios.total_bruto)}</span></p>
                       <p>− Impuestos F29 <span className="font-semibold text-slate-700">{clp(impuestos)}</span></p>
                       <p>− Marketing <span className="font-semibold text-slate-700">{clp(marketing)}</span></p>
                     </div>
@@ -1081,7 +1091,7 @@ export default function Dashboard({ lockTab }: { lockTab?: string } = {}) {
                   <button onClick={exportEvolucionExcel}
                     className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50">↓ Excel</button>
                 }>
-                <p className="mb-3 text-xs text-slate-500">Cada columna es un mes dentro del rango. Utilidad = Ventas − Compras (con IVA) − Personal − F29 − Marketing. Los gastos se reparten por la fecha de cada uno en la planilla.</p>
+                <p className="mb-3 text-xs text-slate-500">Cada columna es un mes dentro del rango. Utilidad = Ventas − Compras (con IVA) − Sueldos − Honorarios − F29 − Marketing. Los gastos se ubican en el mes de su columna "fecha" en la planilla.</p>
                 {evolucion.length === 0 ? (
                   <p className="py-6 text-center text-sm text-slate-400">Sin datos en este período.</p>
                 ) : (
@@ -1090,7 +1100,8 @@ export default function Dashboard({ lockTab }: { lockTab?: string } = {}) {
                     const filas: { label: string; get: (r: typeof evolucion[number]) => number; total: number; kind?: "util" }[] = [
                       { label: "Ventas", get: (r) => r.ventas, total: totEvo.ventas },
                       { label: "Compras", get: (r) => r.compras, total: totEvo.compras },
-                      { label: "Personal", get: (r) => r.personal, total: totEvo.personal },
+                      { label: "Sueldos", get: (r) => r.sueldos, total: totEvo.sueldos },
+                      { label: "Honorarios", get: (r) => r.honorarios, total: totEvo.honorarios },
                       { label: "F29", get: (r) => r.f29, total: totEvo.f29 },
                       { label: "Marketing", get: (r) => r.mkt, total: totEvo.mkt },
                       { label: "Utilidad", get: (r) => r.util, total: totEvo.util, kind: "util" },
