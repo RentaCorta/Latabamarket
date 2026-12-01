@@ -11,7 +11,7 @@ export async function GET(request: Request) {
   const t0 = Date.now();
   try {
     const desde = await desdeParaCron(Number(url.searchParams.get("horas") ?? 6));
-    const ventas = await sincronizarVentas({ desde, deadline: t0 + 50_000 });
+    const ventas = await sincronizarVentas({ desde, deadline: t0 + 24_000 });
     return NextResponse.json({ ok: true, desde, ...ventas });
   } catch (e) {
     return NextResponse.json({ ok: false, error: String(e) }, { status: 500 });

@@ -10,7 +10,7 @@ export const dynamic = "force-dynamic";
 export async function GET(request: Request) {
   const url = new URL(request.url);
   const limit = Number(url.searchParams.get("limit") ?? 150);
-  const deadline = Date.now() + 50_000;
+  const deadline = Date.now() + 24_000;
 
   const { data: pending, error } = await supabase
     .from("sales").select("id").eq("items_synced", false)
