@@ -13,11 +13,17 @@ interface FetchOptions {
   idempotencyKey?: string;
 }
 
+const dormir = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
 // Helper para llamar la API v2 con token válido y manejo de errores estructurado.
-// Maneja refresh automático y reintento ante 401.
+// - 401: el token fue revocado/rotado → se renueva (o se toma el que guardó otro proceso) y se reintenta una vez.
+// - 429 por velocidad (Retry-After corto): espera y reintenta una vez.
+// - 429 por cuota diaria (Retry-After largo, hasta medianoche UTC): error claro, no se reintenta.
 export async function relbaseV2Fetch<T = unknown>(path: string, options: FetchOptions = {}): Promise<T> {
-  const callOnce = async (): Promise<Response> => {
-    const token = await getValidV2Token();
+  let tokenUsado = "";
+  const callOnce = async (rechazado?: string): Promise<Response> => {
+    const token = await getValidV2Token(rechazado);
+    tokenUsado = token;
     const headers: Record<string, string> = {
       Authorization: `Bearer ${token}`,
       ...(options.headers ?? {}),
@@ -27,26 +33,41 @@ export async function relbaseV2Fetch<T = unknown>(path: string, options: FetchOp
       method: options.method ?? "GET",
       headers,
       body: options.body,
+      cache: "no-store",
     });
   };
 
   let res = await callOnce();
 
-  // Si el token fue revocado entre que lo leímos y lo usamos, reintentamos una vez
-  // (el getValidV2Token interno hará refresh si llegó a expirar)
   if (res.status === 401) {
-    res = await callOnce();
+    res = await callOnce(tokenUsado);
+  }
+
+  if (res.status === 429) {
+    const espera = Number(res.headers.get("Retry-After") ?? "0");
+    const restantes = res.headers.get("X-RateLimit-Daily-Remaining");
+    if (espera > 0 && espera <= 20 && restantes !== "0") {
+      await dormir(espera * 1000);
+      res = await callOnce();
+    } else {
+      throw new Error(
+        `Relbase v2 429 en ${path}: límite de solicitudes alcanzado` +
+        (restantes === "0" ? " (cuota diaria agotada; se reinicia a medianoche UTC)" : "") +
+        (espera ? `. Reintentar en ${espera}s.` : ""),
+      );
+    }
   }
 
   if (!res.ok) {
     let errMsg = `Relbase v2 ${res.status} en ${path}`;
+    const txt = await res.text();
     try {
-      const errData: RelbaseError = await res.json();
+      const errData: RelbaseError = JSON.parse(txt);
       if (errData.meta?.debug_info) errMsg += `: ${errData.meta.debug_info}`;
       else if (errData.meta?.message) errMsg += `: ${errData.meta.message}`;
+      else if (txt) errMsg += `: ${txt.slice(0, 300)}`;
     } catch {
-      const txt = await res.text();
-      if (txt) errMsg += `: ${txt}`;
+      if (txt) errMsg += `: ${txt.slice(0, 300)}`;
     }
     throw new Error(errMsg);
   }

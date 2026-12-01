@@ -1,84 +1,45 @@
+// Cron principal (API v2 de Relbase).
+// Uso normal (cada 10-15 min):  /api/cron/sync?key=CRON_SECRET
+//   → ventas de las últimas 6 h (o desde la última guardada si el cron estuvo caído) + compras de 10 días.
+// Revisión profunda (1 vez al día, de noche):  /api/cron/sync?key=CRON_SECRET&dias=3&productos=1
+//   → re-revisa 3 días (devoluciones/anulaciones) y avanza la actualización de stock/costos.
+// Si responde completo:false, la próxima corrida continúa (lo ya guardado no gasta cuota).
 import { NextResponse } from "next/server";
-import { relbaseFetch } from "@/lib/relbase";
-import { supabase } from "@/lib/supabase";
+import {
+  sincronizarVentas, sincronizarCompras, sincronizarProductos,
+  desdeParaCron, hoyChile, leerCursor, guardarCursor,
+} from "@/lib/relbase-sync";
 
-const TYPES = [39, 41, 33, 34];
-const LOOKBACK_DAYS = 2;
+export const maxDuration = 60;
+export const dynamic = "force-dynamic";
 
 export async function GET(request: Request) {
   const url = new URL(request.url);
   if (url.searchParams.get("key") !== process.env.CRON_SECRET) {
     return NextResponse.json({ ok: false, error: "No autorizado" }, { status: 401 });
   }
+  const t0 = Date.now();
+  const horas = Number(url.searchParams.get("horas") ?? 6);
+  const dias = url.searchParams.get("dias");
+  const diasCompras = Number(url.searchParams.get("compras_dias") ?? 10);
+  const conProductos = url.searchParams.get("productos") === "1";
 
-  const since = new Date();
-  since.setDate(since.getDate() - LOOKBACK_DAYS);
-  let processed = 0;
+  try {
+    const desde = dias ? hoyChile(-Number(dias)) : await desdeParaCron(horas);
+    const ventas = await sincronizarVentas({ desde, deadline: t0 + 35_000 });
 
-  for (const type of TYPES) {
-    let page = 1;
-    let pagesChecked = 0;
+    const compras = await sincronizarCompras(hoyChile(-diasCompras), hoyChile(), t0 + 45_000);
 
-    while (pagesChecked < 3) {
-      const data = await relbaseFetch(`/dtes?type_document=${type}&per_page=50&page=${page}`);
-      const dtes = data?.data?.dtes ?? [];
-      if (dtes.length === 0) break;
-
-      for (const d of dtes) {
-        if (new Date(d.created_at) < since) continue;
-
-        // Traemos el detalle SIEMPRE (para items Y para montos reales correctos)
-        const detail = await relbaseFetch(`/dtes/${d.id}`);
-        const det = detail?.data ?? {};
-
-        await supabase.from("sales").upsert({
-          id: d.id, folio: d.folio, type_document: d.type_document,
-          type_document_name: d.type_document_name, status: d.status, sii_status: d.sii_status,
-          issued_date: d.start_date, sold_at: d.created_at,
-          amount_total: d.amount_total, amount_neto: d.amount_neto,
-          amount_iva: d.amount_iva, amount_exempt: d.amount_exempt,
-          // Montos REALES desde el detalle (no del listado, que no descuenta devoluciones)
-          real_amount_total: det.real_amount_total ?? d.amount_total,
-          real_amount_neto: det.real_amount_neto ?? d.amount_neto,
-          real_amount_iva: det.real_amount_iva ?? d.amount_iva,
-          real_amount_exempt: det.real_amount_exempt ?? d.amount_exempt,
-          branch_id: d.branch_id, seller_id: d.seller_id,
-          items_synced: true,
-        });
-
-        const products = det.products ?? [];
-        await supabase.from("sale_items").delete().eq("sale_id", d.id);
-        if (products.length > 0) {
-          await supabase.from("sale_items").insert(products.map((p: any) => ({
-            sale_id: d.id, product_id: p.product_id, name: p.name, code: p.code,
-            price: p.price, quantity: p.quantity, unit_cost: p.unit_cost, tax_affected: p.tax_affected,
-          })));
-        }
-        processed++;
-        await new Promise((r) => setTimeout(r, 120));
-      }
-
-      const nextPage = data?.meta?.next_page;
-      if (!nextPage || nextPage === -1) break;
-      page = nextPage;
-      pagesChecked++;
-      await new Promise((r) => setTimeout(r, 120));
+    let productos: unknown = "no solicitado (agrega &productos=1)";
+    if (conProductos && Date.now() < t0 + 45_000) {
+      const page = await leerCursor("productos");
+      const r = await sincronizarProductos(page, t0 + 52_000);
+      await guardarCursor("productos", r.terminado ? 1 : r.siguiente_pagina);
+      productos = r;
     }
-  }
 
-  // Compras nuevas (solo cabeceras)
-  const { data: lastP } = await supabase.from("purchases").select("id").order("id", { ascending: false }).limit(1).maybeSingle();
-  const maxPid = lastP?.id ?? 0;
-  const cdata = await relbaseFetch(`/compras?per_page=50&page=1`);
-  const nuevasC = (cdata?.data?.compras ?? []).filter((c: any) => c.id > maxPid);
-  if (nuevasC.length > 0) {
-    await supabase.from("purchases").upsert(nuevasC.map((c: any) => ({
-      id: c.id, provider_id: c.provider_id, provider_name: c.provider_name, provider_rut: c.provider_rut,
-      issued_date: c.start_date, type_document: c.type_document, type_document_name: c.type_document_name,
-      status: c.status, status_payment: c.status_payment,
-      amount_total: c.amount_total, amount_neto: c.amount_neto, amount_iva: c.amount_iva, amount_exempt: c.amount_exempt,
-    })));
+    return NextResponse.json({ ok: true, desde, ventas, compras, productos, segundos: Math.round((Date.now() - t0) / 1000) });
+  } catch (e) {
+    return NextResponse.json({ ok: false, error: String(e) }, { status: 500 });
   }
-
-  return NextResponse.json({ ok: true, synced: processed });
 }

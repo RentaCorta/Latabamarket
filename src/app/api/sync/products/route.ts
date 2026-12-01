@@ -1,38 +1,22 @@
+// Actualiza productos (stock, costo, categoría) desde la API v2.
+// El catálogo tiene ~210 páginas de 12 productos, así que se reparte en varias llamadas:
+// cada llamada avanza ~50 s y guarda dónde quedó. Repite hasta que diga terminado:true.
+// /api/sync/products            → continúa donde quedó
+// /api/sync/products?reset=1    → parte desde la página 1
 import { NextResponse } from "next/server";
-import { relbaseFetch } from "@/lib/relbase";
-import { supabase } from "@/lib/supabase";
+import { sincronizarProductos, leerCursor, guardarCursor } from "@/lib/relbase-sync";
 
-export async function GET() {
-  let page = 1;
-  let imported = 0;
+export const maxDuration = 60;
+export const dynamic = "force-dynamic";
 
-  while (true) {
-    const data = await relbaseFetch(`/productos?per_page=100&page=${page}`);
-    const products = data?.data?.products ?? [];
-    if (products.length === 0) break;
-
-    const rows = products.map((p: any) => ({
-      id: p.id,
-      name: p.name,
-      code: p.code,
-      category_id: p.category?.id ?? null,
-      category_name: p.category?.name ?? null,
-      unit_cost: p.unit_cost,
-      price_sale: p.price_sale,
-      stock: (p.inventories ?? []).reduce((a: number, inv: any) => a + (Number(inv.stock) || 0), 0),
-    }));
-
-    const { error } = await supabase.from("products").upsert(rows);
-    if (error) {
-      return NextResponse.json({ ok: false, error: error.message, imported }, { status: 500 });
-    }
-    imported += rows.length;
-
-    const nextPage = data?.meta?.next_page;
-    if (!nextPage || nextPage === -1) break;
-    page = nextPage;
-    await new Promise((r) => setTimeout(r, 250));
+export async function GET(request: Request) {
+  const url = new URL(request.url);
+  try {
+    const page = url.searchParams.get("reset") === "1" ? 1 : await leerCursor("productos");
+    const r = await sincronizarProductos(page, Date.now() + 50_000);
+    await guardarCursor("productos", r.terminado ? 1 : r.siguiente_pagina);
+    return NextResponse.json({ ok: true, desde_pagina: page, ...r });
+  } catch (e) {
+    return NextResponse.json({ ok: false, error: String(e) }, { status: 500 });
   }
-
-  return NextResponse.json({ ok: true, imported });
 }

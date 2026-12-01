@@ -47,7 +47,13 @@ async function saveToken(t: TokenResponse): Promise<void> {
   if (error) throw new Error(`saveToken: ${error.message}`);
 }
 
+const vigente = (row: TokenRow, margenMs: number) =>
+  new Date(row.expires_at).getTime() - Date.now() > margenMs;
+
 // Hace refresh y devuelve el nuevo access_token.
+// Si dos procesos (ej. cron y backfill) renuevan a la vez, el segundo recibe error
+// porque el refresh token ya rotó. En ese caso releemos: el otro proceso ya guardó
+// un par nuevo y válido, así que lo usamos en vez de fallar.
 async function refreshAccessToken(refreshToken: string): Promise<string> {
   const body = new URLSearchParams({
     grant_type: "refresh_token",
@@ -62,6 +68,10 @@ async function refreshAccessToken(refreshToken: string): Promise<string> {
   });
   if (!res.ok) {
     const detail = await res.text();
+    const actual = await getStoredToken().catch(() => null);
+    if (actual && actual.refresh_token !== refreshToken && vigente(actual, 30_000)) {
+      return actual.access_token;
+    }
     throw new Error(`Refresh v2 falló (${res.status}): ${detail}`);
   }
   const data: TokenResponse = await res.json();
@@ -71,10 +81,14 @@ async function refreshAccessToken(refreshToken: string): Promise<string> {
 
 // Devuelve un access_token válido. Si está por expirar (< 60s),
 // lo refresca automáticamente antes de devolverlo.
-export async function getValidV2Token(): Promise<string> {
+// Con `rechazado` (un token que Relbase respondió 401): si el guardado sigue siendo
+// ese mismo, se fuerza la renovación; si otro proceso ya lo cambió, se usa el nuevo.
+export async function getValidV2Token(rechazado?: string): Promise<string> {
   const stored = await getStoredToken();
-  const msUntilExpiry = new Date(stored.expires_at).getTime() - Date.now();
-  if (msUntilExpiry < 60_000) {
+  if (rechazado && stored.access_token === rechazado) {
+    return refreshAccessToken(stored.refresh_token);
+  }
+  if (!vigente(stored, 60_000)) {
     return refreshAccessToken(stored.refresh_token);
   }
   return stored.access_token;

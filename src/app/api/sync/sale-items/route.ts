@@ -1,62 +1,31 @@
+// Completa el detalle de productos de ventas que quedaron sin ítems (items_synced = false). API v2.
+// /api/sync/sale-items?limit=150
 import { NextResponse } from "next/server";
-   import { relbaseFetch } from "@/lib/relbase";
-   import { supabase } from "@/lib/supabase";
+import { supabase } from "@/lib/supabase";
+import { guardarVentaPorId, dormir } from "@/lib/relbase-sync";
 
-   export async function GET(request: Request) {
-     const url = new URL(request.url);
-     const limit = Number(url.searchParams.get("limit") ?? 150);
+export const maxDuration = 60;
+export const dynamic = "force-dynamic";
 
-     // Ventas que todavía no tienen su detalle de productos (las más recientes primero)
-     const { data: pending, error: selErr } = await supabase
-       .from("sales")
-       .select("id")
-       .eq("items_synced", false)
-       .order("sold_at", { ascending: false })
-       .limit(limit);
+export async function GET(request: Request) {
+  const url = new URL(request.url);
+  const limit = Number(url.searchParams.get("limit") ?? 150);
+  const deadline = Date.now() + 50_000;
 
-     if (selErr) {
-       return NextResponse.json({ ok: false, error: selErr.message }, { status: 500 });
-     }
+  const { data: pending, error } = await supabase
+    .from("sales").select("id").eq("items_synced", false)
+    .order("sold_at", { ascending: false }).limit(limit);
+  if (error) return NextResponse.json({ ok: false, error: error.message }, { status: 500 });
 
-     let processed = 0;
-     for (const sale of pending ?? []) {
-       const detail = await relbaseFetch(`/dtes/${sale.id}`);
-       const products = detail?.data?.products ?? [];
+  let processed = 0;
+  const errores: string[] = [];
+  for (const sale of pending ?? []) {
+    if (Date.now() > deadline) break;
+    try { await guardarVentaPorId(Number(sale.id)); processed++; }
+    catch (e) { errores.push(`${sale.id}: ${String(e).slice(0, 150)}`); }
+    await dormir(150);
+  }
 
-       // Borramos items previos de esta venta (idempotencia) e insertamos los actuales
-       await supabase.from("sale_items").delete().eq("sale_id", sale.id);
-
-       if (products.length > 0) {
-         const items = products.map((p: any) => ({
-           sale_id: sale.id,
-           product_id: p.product_id,
-           name: p.name,
-           code: p.code,
-           price: p.price,
-           quantity: p.quantity,
-           unit_cost: p.unit_cost,
-           tax_affected: p.tax_affected,
-         }));
-         const { error: insErr } = await supabase.from("sale_items").insert(items);
-         if (insErr) {
-           return NextResponse.json(
-             { ok: false, error: insErr.message, processed },
-             { status: 500 }
-           );
-         }
-       }
-
-       await supabase.from("sales").update({ items_synced: true }).eq("id", sale.id);
-       processed++;
-
-       await new Promise((r) => setTimeout(r, 250));
-     }
-
-     // Cuántas quedan pendientes
-     const { count } = await supabase
-       .from("sales")
-       .select("id", { count: "exact", head: true })
-       .eq("items_synced", false);
-
-     return NextResponse.json({ ok: true, processed, remaining: count ?? 0 });
-   }
+  const { count } = await supabase.from("sales").select("id", { count: "exact", head: true }).eq("items_synced", false);
+  return NextResponse.json({ ok: true, processed, remaining: count ?? 0, errores });
+}
